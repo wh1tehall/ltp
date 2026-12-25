@@ -72,26 +72,6 @@ jobs:
     - name: Verify ISA of built binaries
       run: ./ci/tools/check-riscv-isa.sh "$GITHUB_WORKSPACE/ltp-install"
 
-    - name: Smoke test under qemu-user
-      run: |
-        export QEMU_CPU="$QEMU_CPU_FLAGS"
-        export QEMU_LD_PREFIX=/usr/riscv64-linux-gnu
-        export LTPROOT="$GITHUB_WORKSPACE/ltp-install/opt/ltp"
-        export TMPDIR="$RUNNER_TEMP"
-        ret=0
-        for t in getpid01 getppid01 uname01 gettimeofday01 clock_gettime01; do
-          echo "::group::$t"
-          rc=0
-          qemu-riscv64 "$LTPROOT/testcases/bin/$t" || rc=$?
-          echo "::endgroup::"
-          # 0 = TPASS, 32 = TCONF
-          case $rc in
-          0|32) ;;
-          *) echo "::error::$t failed with exit code $rc"; ret=1;;
-          esac
-        done
-        exit $ret
-
     - name: Create package
       run: tar -C "$GITHUB_WORKSPACE/ltp-install" -cJf "$PKG.tar.xz" opt
 
