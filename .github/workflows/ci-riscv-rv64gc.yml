@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Build LTP packages for the plain rv64gc ISA (no RVA22/RVA23 profile
+# extensions such as V, Zba/Zbb/Zbs, Zicond, ...).
+#
+# Debian's riscv64 port uses rv64gc/lp64d as its baseline, so its cross
+# toolchain and libraries are used as-is, with -march=rv64gc forced explicitly.
+# The result is verified statically (ELF Tag_RISCV_arch attributes) and at
+# runtime under qemu-user with all non-rv64gc extensions disabled.
+
+name: "Build for rv64gc"
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read # to fetch code (actions/checkout)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    container:
+      image: debian:stable
+
+    env:
+      ARCH: riscv64
+      CC: riscv64-linux-gnu-gcc
+      MARCH: rv64gc
+      MABI: lp64d
+      READELF: riscv64-linux-gnu-readelf
+      # rv64 CPU model with everything outside of rv64gc disabled
+      QEMU_CPU_FLAGS: "rv64,v=false,zba=false,zbb=false,zbs=false,zfa=false,zicond=false"
+      PKG: ltp-rv64gc
+
+    steps:
+    - name: Show OS
+      run: cat /etc/os-release
+
+    - name: Git checkout
+      uses: actions/checkout@v4
+
+    - name: Install packages
+      run: |
+        ACTION=cross-compile ./ci/debian.sh
+        ./ci/debian.cross-compile.sh
+        apt install -y --no-install-recommends qemu-user xz-utils
+
+    # -march/-mabi are not passed in CFLAGS/LDFLAGS, as LTP reuses them for
+    # host tools; check the compiler defaults instead (the ISA of the result
+    # is verified below).
+    - name: Compiler version
+      run: |
+        $CC --version
+        $CC -Q --help=target | grep -E '^\s+-m(arch|abi)='
+        $CC -Q --help=target | grep -qE "^\s+-mabi=\s+$MABI\$"
+        $CC -Q --help=target | grep -qE "^\s+-march=\s+(rv64gc|rv64imafdc)(_zicsr)?(_zifencei)?\$"
+
+    - name: Autotools
+      run: ./build.sh -r autotools
+
+    - name: Configure
+      run: ./build.sh -r configure -o out -t cross -c $CC
+
+    - name: Compile
+      run: ./build.sh -r build -o out
+
+    - name: Install
+      run: ./build.sh -r install -o out -i -p "$GITHUB_WORKSPACE/ltp-install"
+
+    - name: Verify ISA of built binaries
+      run: ./ci/tools/check-riscv-isa.sh "$GITHUB_WORKSPACE/ltp-install"
+
+    - name: Smoke test under qemu-user
+      run: |
+        export QEMU_CPU="$QEMU_CPU_FLAGS"
+        export QEMU_LD_PREFIX=/usr/riscv64-linux-gnu
+        export LTPROOT="$GITHUB_WORKSPACE/ltp-install/opt/ltp"
+        export TMPDIR="$RUNNER_TEMP"
+        ret=0
+        for t in getpid01 getppid01 uname01 gettimeofday01 clock_gettime01; do
+          echo "::group::$t"
+          rc=0
+          qemu-riscv64 "$LTPROOT/testcases/bin/$t" || rc=$?
+          echo "::endgroup::"
+          # 0 = TPASS, 32 = TCONF
+          case $rc in
+          0|32) ;;
+          *) echo "::error::$t failed with exit code $rc"; ret=1;;
+          esac
+        done
+        exit $ret
+
+    - name: Create package
+      run: tar -C "$GITHUB_WORKSPACE/ltp-install" -cJf "$PKG.tar.xz" opt
+
+    - name: Upload package
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.PKG }}
+        path: ${{ env.PKG }}.tar.xz
+        retention-days: 14
